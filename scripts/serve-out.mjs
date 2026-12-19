@@ -26,8 +26,11 @@ export function byteRange(header, length) {
     return suffix === 0 || length === 0 ? "unsatisfiable" : { start: Math.max(0, length - suffix), end: length - 1 };
   }
   const start = Number(m[1]);
+  // RFC 9110 §14.1.2: a byte range with last-pos < first-pos is invalid, so ignore the header.
+  if (m[2] !== "" && Number(m[2]) < start) return null;
+  if (start >= length) return "unsatisfiable";
   const end = m[2] === "" ? length - 1 : Math.min(Number(m[2]), length - 1);
-  return start >= length || start > end ? "unsatisfiable" : { start, end };
+  return { start, end };
 }
 
 /** Bytes `start` to `end` (inclusive) of `file`, read on their own: copc.js reads a large COPC in many small ranges. */

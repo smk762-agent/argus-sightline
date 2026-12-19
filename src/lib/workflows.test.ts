@@ -88,16 +88,30 @@ describe("block and writeScopes", () => {
     expect(cooldownDays(yaml)).toEqual([7]);
     expect(cooldownDays("  - package-ecosystem: npm\n    cooldown: { semver-major-days: 30, default-days: 3 }\n")).toEqual([3]);
     expect(cooldownDays("  - package-ecosystem: npm\n    cooldown:\n      semver-major-days: 30\n")).toEqual([null]);
+    // Audit pack-argus-sightline-e32426e895: semver-*-days overrides default-days for its update type.
+    expect(cooldownDays("  - package-ecosystem: npm\n    cooldown:\n      default-days: 7\n      semver-patch-days: 0\n")).toEqual([0]);
+    expect(cooldownDays("  - package-ecosystem: npm\n    cooldown: { default-days: 7, semver-minor-days: 0 }\n")).toEqual([0]);
+    expect(cooldownDays("  - package-ecosystem: npm\n    cooldown:\n      default-days: 7\n      semver-major-days: 2\n")).toEqual([2]);
+    expect(cooldownDays("  - package-ecosystem: npm\n    cooldown:\n      default-days: 7\n      semver-patch-days: -1\n")).toEqual([null]);
   });
 });
 
-/** Each Dependabot update's cooldown `default-days`, in order: null where an update sets none. */
+/**
+ * Each Dependabot update's shortest cooldown wait in days (`default-days` and any `semver-*-days` override), in
+ * order: null where an update sets no `default-days` or a non-integer `*-days` value.
+ */
 function cooldownDays(config: string): (number | null)[] {
   return config.split(/^(?=\s*- package-ecosystem:)/m).filter((u) => /^\s*- package-ecosystem:/.test(u)).map((u) => {
     const at = /^( *)cooldown:/m.exec(u);
     const lines = at ? block(u, "cooldown", at[1].length) ?? [] : [];
-    const days = lines.join(",").match(/(?:^|[{,\s])default-days:\s*(\d+)/);
-    return days ? Number(days[1]) : null;
+    const entries = [...lines.join(",").matchAll(/(?:^|[{,\s])([\w-]+-days):\s*([^\s,}]+)/g)];
+    if (!entries.some(([, k]) => k === "default-days")) return null;
+    const values = entries.map(([, , v]) => {
+      const raw = v.replace(/^["']|["']$/g, "");
+      return /^\d+$/.test(raw) ? Number(raw) : null;
+    });
+    if (values.some((v) => v === null)) return null;
+    return Math.min(...(values as number[]));
   });
 }
 
@@ -217,12 +231,139 @@ describe(".github", () => {
   });
 
   // Audit pack-argus-sightline-befeea5073: a manual run deployed any branch it was started on.
+  // Audit pack-argus-sightline-e8c64cebca: parse top-level boolean clauses so a dispatch can't slip past.
   it("a manual Pages deploy runs only on dev or a release tag", () => {
     const cond = (block(read(".github/workflows/pages.yml"), "if", 4) ?? []).join(" ");
-    const dispatch = /\(github\.event_name == 'workflow_dispatch' && (\([^()]*(?:\([^()]*\)[^()]*)*\))\)/.exec(cond);
-    expect(dispatch?.[1]).toBe("(github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))");
-    // Every other clause names its own event, so a dispatch can't pass through one of them.
-    const clauses = cond.replace(/^>-\s*/, "").replace(dispatch?.[0] ?? "", "").split(/\s\|\|\s(?![^()]*\))/).filter((c) => c.trim());
-    for (const c of clauses) expect(c, c).toMatch(/github\.event_name == '(push|workflow_run)'/);
+    expect(manualDeployGuardProblems(cond)).toBeNull();
+  });
+});
+
+/** Split `expr` on `op` at parenthesis depth 0 (outside single-quoted strings); null if parens are unbalanced. */
+function splitTopLevel(expr: string, op: "||" | "&&"): string[] | null {
+  const parts: string[] = [];
+  let depth = 0;
+  let inQuote = false;
+  let start = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (inQuote) {
+      if (ch === "'") {
+        if (expr[i + 1] === "'") i++;
+        else inQuote = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inQuote = true;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth < 0) return null;
+    } else if (depth === 0 && expr.startsWith(op, i)) {
+      parts.push(expr.slice(start, i).trim());
+      i += op.length - 1;
+      start = i + 1;
+    }
+  }
+  if (depth !== 0 || inQuote) return null;
+  parts.push(expr.slice(start).trim());
+  return parts;
+}
+
+/** Strip matching outer parentheses around the entire `expr`; null if parens are unbalanced. */
+function unwrapParens(expr: string): string | null {
+  let s = expr.trim();
+  while (s.startsWith("(") && s.endsWith(")")) {
+    let depth = 0;
+    let inQuote = false;
+    let wrapsAll = true;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (inQuote) {
+        if (ch === "'") {
+          if (s[i + 1] === "'") i++;
+          else inQuote = false;
+        }
+        continue;
+      }
+      if (ch === "'") inQuote = true;
+      else if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth < 0) return null;
+        if (depth === 0 && i < s.length - 1) {
+          wrapsAll = false;
+          break;
+        }
+      }
+    }
+    if (depth !== 0 || inQuote) return null;
+    if (!wrapsAll) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+/** Recursively flatten top-level `||` clauses (including inside parenthesised groups); null if unbalanced. */
+function topLevelDisjuncts(expr: string): string[] | null {
+  const inner = unwrapParens(expr);
+  if (inner === null) return null;
+  const parts = splitTopLevel(inner, "||");
+  if (parts === null) return null;
+  if (parts.length === 1) return parts;
+  const out: string[] = [];
+  for (const part of parts) {
+    const sub = topLevelDisjuncts(part);
+    if (sub === null) return null;
+    out.push(...sub);
+  }
+  return out;
+}
+
+/** Why a Pages `if:` condition could let an unrestricted `workflow_dispatch` through, or null when safe. */
+function manualDeployGuardProblems(cond: string): string | null {
+  const normalized = cond.replace(/^[|>][+-]?\s*/, "").replace(/\s+/g, " ").trim();
+  const disjuncts = topLevelDisjuncts(normalized);
+  if (!disjuncts || disjuncts.length === 0 || disjuncts.some((d) => !d)) return `unparseable condition: ${normalized}`;
+  let hasDispatch = false;
+  for (const d of disjuncts) {
+    const inner = unwrapParens(d);
+    if (inner === null) return `unbalanced parens in clause: ${d}`;
+    const rawConjuncts = splitTopLevel(inner, "&&");
+    if (!rawConjuncts || rawConjuncts.length === 0 || rawConjuncts.some((c) => !c)) return `unparseable clause: ${d}`;
+    const conjuncts = rawConjuncts.map(unwrapParens);
+    if (conjuncts.some((c) => c === null)) return `unbalanced parens in clause: ${d}`;
+    if (conjuncts.includes("github.event_name == 'workflow_dispatch'")) {
+      if (!conjuncts.includes("github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v')")) {
+        return `unrestricted workflow_dispatch clause: ${d}`;
+      }
+      hasDispatch = true;
+    } else if (
+      !conjuncts.includes("github.event_name == 'push'") &&
+      !conjuncts.includes("github.event_name == 'workflow_run'")
+    ) {
+      return `clause does not require push or workflow_run: ${d}`;
+    }
+  }
+  return hasDispatch ? null : "missing restricted workflow_dispatch clause";
+}
+
+describe("manualDeployGuardProblems", () => {
+  // Audit pack-argus-sightline-e8c64cebca: unanchored substring match passed clauses that admit workflow_dispatch.
+  it("accepts only clauses restricted to dev/release dispatch, push, or workflow_run", () => {
+    const valid =
+      ">- (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))) || " +
+      "github.event_name == 'push' || " +
+      "(github.event_name == 'workflow_run' && (github.event.workflow_run.conclusion == 'success' || false))";
+    expect(manualDeployGuardProblems(valid)).toBeNull();
+    const bad = [
+      "(github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'push' || github.ref != '')",
+      "(github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))) || !(github.event_name == 'push')",
+      "(github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))) || ((github.event_name == 'push' || true) && github.ref != '')",
+      "github.event_name == 'workflow_dispatch' || github.event_name == 'push'",
+      "(github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))",
+    ];
+    for (const cond of bad) expect(manualDeployGuardProblems(cond), cond).not.toBeNull();
   });
 });

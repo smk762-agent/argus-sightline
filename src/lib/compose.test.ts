@@ -116,6 +116,10 @@ function grants(yaml: string): string[] {
   const text = settings(yaml);
   if (/\/etc\/argus/.test(text)) problems.push("names /etc/argus");
   if (/^\s*group_add:/m.test(text)) problems.push("adds a group");
+  // Audit pack-argus-sightline-827c10f6da: include, extends and volumes_from pull in files or mounts this check doesn't read.
+  if (/^include:/m.test(text)) problems.push("includes another compose file");
+  if (/(?:^|[\s{,])extends:/m.test(text)) problems.push("extends another service");
+  if (/(?:^|[\s{,])volumes_from:/m.test(text)) problems.push("mounts volumes_from another container");
   for (const [, user] of text.matchAll(/^\s*user:\s*(.*)$/gm)) {
     const group = user.trim().replace(/^["']|["']$/g, "").split(/:(?![^{]*\})/)[1];
     if (group !== undefined && !/^\$\{GID(:-\d+)?\}$/.test(group)) problems.push(`runs as group ${group}`);
@@ -162,6 +166,13 @@ describe("compose files", () => {
       svc("    volumes:\n      - ./${SETTINGS_DIR:?required}:/settings\n"),
       svc("    volumes:\n      - ./${SUITE_DIR:+../argus}:/settings\n"),
       svc("    volumes:\n      - ./${A:-${B}}:/settings\n"),
+      // Audit pack-argus-sightline-827c10f6da: include, extends and volumes_from pull in uninspected files or mounts.
+      "include: [../argus/compose.yaml]\n" + svc(""),
+      "include:\n  - path: ./other.yaml\n" + svc(""),
+      svc("    extends:\n      file: ../x.yaml\n      service: base\n"),
+      svc("    extends: {file: ../x.yaml, service: base}\n"),
+      svc("    volumes_from: [other]\n"),
+      svc("    volumes_from:\n      - other\n"),
     ];
     for (const yaml of bad) expect(grants(yaml), yaml).not.toEqual([]);
     const ok = [

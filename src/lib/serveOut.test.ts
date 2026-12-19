@@ -90,6 +90,8 @@ describe("serveOut", () => {
     const past = await get("/data.bin", { range: "bytes=10-" });
     expect(past.status).toBe(416);
     expect(past.headers["content-range"]).toBe("bytes */10");
+    // Audit pack-argus-sightline-77a7419e3d: RFC 9110 §14.1.2 says to ignore a reversed range and send 200.
+    expect(await get("/data.bin", { range: "bytes=5-2" })).toMatchObject({ status: 200, body: "0123456789" });
   });
 });
 
@@ -116,8 +118,9 @@ describe("byteRange", () => {
     expect(byteRange("bytes=0-", 10)).toEqual({ start: 0, end: 9 });
     expect(byteRange("bytes=3-100", 10)).toEqual({ start: 3, end: 9 });
     expect(byteRange("bytes=-99", 10)).toEqual({ start: 0, end: 9 });
-    for (const h of ["bytes=10-", "bytes=5-2", "bytes=-0"]) expect(byteRange(h, 10), h).toBe("unsatisfiable");
-    for (const h of [undefined, "", "bytes=-", "items=0-1", "bytes=0-1,4-5"]) expect(byteRange(h, 10), String(h)).toBeNull();
+    for (const h of ["bytes=10-", "bytes=-0"]) expect(byteRange(h, 10), h).toBe("unsatisfiable");
+    // Audit pack-argus-sightline-77a7419e3d: reversed ranges are syntactically invalid (RFC 9110 §14.1.2) -> ignore header.
+    for (const h of [undefined, "", "bytes=-", "bytes=5-2", "bytes=15-12", "items=0-1", "bytes=0-1,4-5"]) expect(byteRange(h, 10), String(h)).toBeNull();
   });
 });
 
