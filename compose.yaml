@@ -29,7 +29,22 @@ services:
     # Published from argus-survey v0.1.0 on; `make up` layers compose.build.yaml to build ../argus-survey instead.
     image: ${SURVEY_IMAGE:-ghcr.io/smk762/argus-survey:latest}
     user: "${UID:-1000}:${GID:-1000}"
-    command: [argus-survey, serve, --host, 0.0.0.0, --port, "8107", --cors]
+    command:
+      - /bin/sh
+      - -c
+      - |
+        bind="$${SURVEY_BIND:-127.0.0.1}"
+        allow="$${SURVEY_ALLOW_PROCESS:-1}"
+        case "$$bind" in
+          127.*|::1|localhost) ;;
+          *)
+            if [ "$$allow" != "0" ]; then
+              echo "survey: refusing SURVEY_ALLOW_PROCESS=$$allow with SURVEY_BIND=$$bind (the API has no authentication)" >&2
+              exit 1
+            fi
+            ;;
+        esac
+        exec argus-survey serve --host 0.0.0.0 --port 8107 --cors
     # How the suite finds this service (argus-cortex#212): argus-iris's agents read the labels and list it in the
     # suite directory as peer "survey". The same name and port as argus-survey's own compose file.
     labels:
@@ -42,8 +57,10 @@ services:
       ARGUS_PEER: survey  # the argus.peer label above, repeated so /health can report it
       # A local demo is about running steps; set 0 for a browse-only deployment. The API has no authentication,
       # so with this at 1 keep SURVEY_BIND on loopback (the default): a wider bind lets the network run steps.
-      # `make up` refuses that pair (scripts/survey-guard.mjs); a plain `docker compose up` doesn't check.
+      # The start wrapper below refuses that pair even for a plain `docker compose up`; `make up` also runs
+      # scripts/survey-guard.mjs on the resolved stack.
       SURVEY_ALLOW_PROCESS: ${SURVEY_ALLOW_PROCESS:-1}
+      SURVEY_BIND: ${SURVEY_BIND:-127.0.0.1}
       # The browser calls survey directly (CORS). survey's default origin is localhost:3000, which argus-studio
       # and argus-cull often hold, so this UI runs on 3107 and names that origin here.
       SURVEY_CORS_ORIGINS: ${SURVEY_CORS_ORIGINS:-http://localhost:${UI_PORT:-3107}}

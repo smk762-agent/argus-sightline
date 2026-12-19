@@ -50,6 +50,7 @@ jobs:
           node-version: 22.23.4
       - run: |
           curl -fsSL --proto '=https' https://dragonhound.dev/brand/v1/sync-shared.mjs -o "$RUNNER_TEMP/sync-shared.mjs"
+          echo "97332d1cc1936ddbeff665a2799a8aff29827c3ef49873cdd2203a72abe1a1c5  $RUNNER_TEMP/sync-shared.mjs" | sha256sum -c -
           node "$RUNNER_TEMP/sync-shared.mjs" --check . --against https://dragonhound.dev/brand/v1/manifest.json --allow-outdated
 
   image:

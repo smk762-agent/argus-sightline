@@ -38,6 +38,11 @@ describe("the hosted demo's CSP (scripts/csp.mjs)", () => {
     for (const root of ["/", "/./", "/?x", "/#x", "/tape/.."]) expect(() => sameOriginTape(root), root).toThrow(/below the site root/);
     expect(sameOriginTape("/tape/")).toBe("/tape/");
     expect(sameOriginTape("/recordings/tape")).toBe("/recordings/tape");
+    // Audit pack-argus-sightline-150f96a547: validation used the resolved path, but the raw input was returned.
+    expect(sameOriginTape("data-tape")).toBe("/data-tape");
+    expect(sameOriginTape("./data-tape")).toBe("/data-tape");
+    expect(sameOriginTape("/data-tape?v=1")).toBe("/data-tape");
+    expect(sameOriginTape("/x/../data-tape")).toBe("/data-tape");
     // Audit pack-argus-sightline-49118de04e: a browser reads a backslash as a slash, so these leave the site.
     for (const url of ["/\\evil.example/tape", "\\\\evil.example", "\\/evil.example", "//evil.example", "HTTPS://evil.example"]) {
       expect(() => sameOriginTape(url), url).toThrow(offSite);

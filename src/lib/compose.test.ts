@@ -37,8 +37,10 @@ function mountItems(yaml: string): { key: string; text: string }[] {
     }
     for (const l of lines.slice(i + 1)) {
       if (l.trim() === "") continue;
-      if (indent(l) <= at) break;
-      if (l.trimStart().startsWith("- ")) items.push({ key: m[2], text: l.trim().slice(2) });
+      const item = l.trimStart().startsWith("- ");
+      // YAML lets a sequence sit at the same indent as its key (`volumes:` then `- src:dst`).
+      if (indent(l) < at || (indent(l) === at && !item)) break;
+      if (item) items.push({ key: m[2], text: l.trim().slice(2) });
       else if (items.length) items[items.length - 1].text += `\n${l.trim()}`;
     }
   });
@@ -67,8 +69,11 @@ function declaredSources(yaml: string): string[] {
 
 /** A value with each `${VAR:-default}` (or `${VAR-default}`) replaced by its default; null if a variable has none. */
 function withDefaults(value: string): string | null {
-  if (/\$\{\w+\}|\$\w/.test(value.replace(/\$\{\w+:?-[^}]*\}/g, ""))) return null;
-  return value.replace(/\$\{\w+:?-([^}]*)\}/g, "$1");
+  // Only `:-` / `-` with a default that holds no nested `$`. `:?`, `:+`, `?`, `+` and a leftover `$` are refused.
+  const stripped = value.replace(/\$\{\w+:?-[^}$]*\}/g, "");
+  if (stripped.includes("$")) return null;
+  const resolved = value.replace(/\$\{\w+:?-([^}]*)\}/g, "$1");
+  return resolved.includes("$") ? null : resolved;
 }
 
 /** The host side of a mount item: its `source`, the part before the first `:` of a short form, or an env_file path. */
@@ -150,6 +155,13 @@ describe("compose files", () => {
       svc("    volumes:\n      - jobs:/data/jobs\n") +
         "volumes:\n  jobs:\n    driver_opts:\n      type: none\n      o: bind\n      device: /srv/argus\n",
       svc("    volumes:\n      - jobs:/data/jobs\n") + "volumes:\n  jobs: {driver_opts: {type: none, o: bind, device: ../argus}}\n",
+      // Audit packs pack-argus-sightline-238d90a474 and pack-argus-sightline-50a4db0179: a sequence at the key's indent.
+      svc("    volumes:\n    - ../suite:/suite:ro\n"),
+      svc("    env_file:\n    - ../argus/suite.env\n"),
+      // Audit packs pack-argus-sightline-18ccb18f7d and pack-argus-sightline-4974c96a99: operators other than `:-` / `-`.
+      svc("    volumes:\n      - ./${SETTINGS_DIR:?required}:/settings\n"),
+      svc("    volumes:\n      - ./${SUITE_DIR:+../argus}:/settings\n"),
+      svc("    volumes:\n      - ./${A:-${B}}:/settings\n"),
     ];
     for (const yaml of bad) expect(grants(yaml), yaml).not.toEqual([]);
     const ok = [

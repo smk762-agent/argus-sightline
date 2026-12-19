@@ -30,6 +30,20 @@ export async function writeTogether(files) {
   const paths = await Promise.all(files.map(([path]) => target(path)));
   const twice = paths.find((p, i) => paths.indexOf(p) !== i);
   if (twice !== undefined) throw new Error(`writeTogether: ${twice} is named more than once`);
+  // Hard links share an inode under different paths; realpath does not collapse them.
+  const ids = await Promise.all(
+    paths.map(async (p) => {
+      try {
+        const s = await stat(p);
+        return `${s.dev}:${s.ino}`;
+      } catch (e) {
+        if (missing(e)) return `path:${p}`;
+        throw e;
+      }
+    }),
+  );
+  const twiceId = ids.find((id, i) => ids.indexOf(id) !== i);
+  if (twiceId !== undefined) throw new Error(`writeTogether: ${paths[ids.indexOf(twiceId)]} is named more than once`);
 
   const tag = randomBytes(8).toString("hex");
   const staged = paths.map((p) => `${p}.${tag}.tmp`);
@@ -74,5 +88,6 @@ export async function writeTogether(files) {
       cause: e,
     });
   }
-  await cleanUp(backup);
+  // After every rename the write has committed: leftover backups are a warning, not a failed write.
+  await Promise.allSettled(backup.map((n) => rm(n, { force: true })));
 }

@@ -51,7 +51,7 @@ export async function health(): Promise<HealthInfo> {
 
 export const doctor = <T>() => fetchJson<T>("doctor.json");
 export const inputs = <T>() => fetchJson<T>("inputs.json");
-export const jobs = async (): Promise<JobDigest[]> => (await fetchJson<{ jobs: JobDigest[] }>("jobs.json")).jobs;
+export const jobs = async (): Promise<JobDigest[]> => [...(await fetchJson<{ jobs: JobDigest[] }>("jobs.json")).jobs];
 
 /** The sidecar, or null for a job the recording does not have (the page then shows a new, empty job). */
 export async function job(id: string): Promise<JobSidecar | null> {

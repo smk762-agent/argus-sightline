@@ -1,4 +1,7 @@
 # Node may not be on the host: every npm task runs in the node image the Dockerfile uses.
+# pipefail: SURVEY_GUARD is a pipeline, and a failed `compose config` must stop the recipe.
+SHELL := /bin/bash
+.SHELLFLAGS := -o pipefail -c
 NODE_IMAGE ?= node:22.23.4-alpine
 NODE_RUN = docker run --rm -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e NEXT_TELEMETRY_DISABLED=1 -v "$(CURDIR)":/app -w /app
 NPM = $(NODE_RUN) $(NODE_IMAGE)
