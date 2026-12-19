@@ -229,6 +229,17 @@ describe("the server is the authority (#36): no processing, datum logic or file 
   });
 });
 
+describe("agent coding packs fetch the audit flow over HTTPS only", () => {
+  it("refuses a non-https base in the curl the rules name", () => {
+    for (const f of ["AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"]) {
+      const text = read(f);
+      expect(text, f).toMatch(/--proto '=https'/);
+      expect(text, f).toMatch(/AI_AUDIT_PUBLIC_BASE_URL must start with https:\/\//);
+      expect(text, f).not.toMatch(/`curl -fsS "\$AI_AUDIT_PUBLIC_BASE_URL/);
+    }
+  });
+});
+
 describe("the demo/live choice (#38) is staticDemo(), a build-time constant, never runtime state", () => {
   it("never branches on the host the page is served from", () => {
     for (const f of sources("src")) {
@@ -252,10 +263,30 @@ describe("the demo/live choice (#38) is staticDemo(), a build-time constant, nev
   });
 
   it("hands a call to the tape only under staticDemo() in surveyApi.ts", () => {
-    const lines = code("src/lib/surveyApi.ts").split("\n");
-    const replays = lines.flatMap((l, i) => (/\btape\.\w+[<(]/.test(l) ? [i] : []));
+    const src = code("src/lib/surveyApi.ts");
+    const sf = ts.createSourceFile("surveyApi.ts", src, ts.ScriptTarget.Latest, true);
+    const underStaticDemo = (node: ts.Node): boolean => {
+      for (let n: ts.Node | undefined = node; n; n = n.parent) {
+        if (ts.isIfStatement(n) && n.expression.getText(sf).includes("staticDemo()")) return true;
+        if (ts.isConditionalExpression(n) && n.condition.getText(sf).includes("staticDemo()")) return true;
+        if (ts.isBinaryExpression(n) && n.left.getText(sf).includes("staticDemo()")) {
+          const op = n.operatorToken.kind;
+          if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) return true;
+        }
+      }
+      return false;
+    };
+    const replays: ts.Node[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && /^tape\.\w+$/.test(node.expression.getText(sf))) replays.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
     expect(replays.length).toBeGreaterThan(5);
-    for (const i of replays) expect(lines.slice(Math.max(0, i - 2), i + 1).join("\n"), `surveyApi.ts:${i + 1}`).toMatch(/staticDemo\(\)/);
+    for (const node of replays) {
+      const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+      expect(underStaticDemo(node), `surveyApi.ts:${line + 1}`).toBe(true);
+    }
   });
 });
 

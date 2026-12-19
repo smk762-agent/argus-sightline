@@ -32,7 +32,7 @@ export function Dashboard() {
       .then(([h, j, i]) => {
         if (!live) return;
         setHealth(h);
-        setJobs(j.sort((a, b) => b.updated_at.localeCompare(a.updated_at)));
+        setJobs(j.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at)));
         setInputs(i);
       })
       .catch((e: Error) => live && setError(e.message));

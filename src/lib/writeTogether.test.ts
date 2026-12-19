@@ -1,6 +1,6 @@
 // scripts/write-together.mjs on the paths the plain-filesystem tests in demoRecord.test.ts can't reach: a rollback
 // whose own rename fails, and targets that are symlinks or carry mode bits.
-import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +8,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 /** Which renames fail, by their (from, to): set per test, cleared after each. */
 type RenameFails = (from: string, to: string) => boolean;
 const never: RenameFails = () => false;
-const fail = vi.hoisted(() => ({ rename: (() => false) as (from: string, to: string) => boolean }));
+const fail = vi.hoisted(() => ({
+  rename: (() => false) as (from: string, to: string) => boolean,
+  rm: (() => false) as (path: string) => boolean,
+}));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
@@ -16,6 +19,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...fs,
     rename: (from: string, to: string) =>
       fail.rename(from, to) ? Promise.reject(Object.assign(new Error(`EIO: rename ${from}`), { code: "EIO" })) : fs.rename(from, to),
+    rm: (path: string, opts?: { force?: boolean }) =>
+      fail.rm(path) ? Promise.reject(Object.assign(new Error(`EACCES: rm ${path}`), { code: "EACCES" })) : fs.rm(path, opts),
   };
 });
 
@@ -25,6 +30,7 @@ describe("writeTogether", () => {
   let dir = "";
   afterEach(() => {
     fail.rename = never;
+    fail.rm = () => false;
     if (dir) rmSync(dir, { recursive: true, force: true });
     dir = "";
   });
@@ -84,5 +90,26 @@ describe("writeTogether", () => {
     symlinkSync(real, link);
     await expect(writeTogether([[real, "1"], [link, "2"]])).rejects.toThrow(/more than once/);
     expect(readFileSync(real, "utf8")).toBe("old");
+  });
+
+  // Audit pack-argus-sightline-066587b0c0: a backup that couldn't be removed after commit used to fail the write.
+  it("still succeeds when a backup cannot be removed after every rename", async () => {
+    dir = mkdtempSync(join(tmpdir(), "write-together-"));
+    const a = join(dir, "a");
+    writeFileSync(a, "old");
+    fail.rm = (path) => path.endsWith(".bak");
+    await writeTogether([[a, "new"]]);
+    expect(readFileSync(a, "utf8")).toBe("new");
+  });
+
+  // Audit pack-argus-sightline-5240040628: realpath does not collapse hard links to one inode.
+  it("refuses two paths that are hard links to the same file", async () => {
+    dir = mkdtempSync(join(tmpdir(), "write-together-"));
+    const [a, b] = [join(dir, "a"), join(dir, "b")];
+    writeFileSync(a, "old");
+    linkSync(a, b);
+    await expect(writeTogether([[a, "1"], [b, "2"]])).rejects.toThrow(/more than once/);
+    expect(readFileSync(a, "utf8")).toBe("old");
+    expect(readFileSync(b, "utf8")).toBe("old");
   });
 });

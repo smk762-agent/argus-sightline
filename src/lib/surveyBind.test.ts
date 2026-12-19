@@ -15,6 +15,13 @@ describe("the survey API's bind", () => {
     expect(read("compose.yaml")).toMatch(/^\s+- \$\{SURVEY_BIND:-127\.0\.0\.1\}:\$\{SURVEY_PORT:-8107\}:8107$/m);
   });
 
+  // Audit pack-argus-sightline-4a6b52f16d: a plain `docker compose up` skipped the make guard.
+  it("refuses a wider bind with steps on even outside make", () => {
+    const compose = read("compose.yaml");
+    expect(compose).toMatch(/SURVEY_BIND: \$\{SURVEY_BIND:-127\.0\.0\.1\}/);
+    expect(compose).toMatch(/refusing SURVEY_ALLOW_PROCESS/);
+  });
+
   it("is offered wider only after a warning that the API has no authentication", () => {
     const env = read(".env.example");
     const offer = env.indexOf("SURVEY_BIND=0.0.0.0");
@@ -45,11 +52,19 @@ describe("make up's survey guard (scripts/survey-guard.mjs)", () => {
     }
   });
 
-  it("passes loopback, a browse-only deployment and a stack with no survey", async () => {
+  it("passes loopback and a browse-only deployment", async () => {
     const { openSteps } = await guard();
     for (const ip of ["127.0.0.1", "127.0.1.1", "::1", "localhost"]) expect(openSteps(stack(ip, "1")), ip).toBeNull();
     expect(openSteps(stack("0.0.0.0", "0"))).toBeNull();
-    expect(openSteps({ services: {} })).toBeNull();
+  });
+
+  // Audit pack-argus-sightline-0c7a177795: a missing `survey` key used to count as safe.
+  it("fails closed when the survey service is missing", async () => {
+    const { openSteps } = await guard();
+    expect(openSteps({ services: {} })).toMatch(/no survey service/);
+    expect(openSteps({ services: { api: { ports: [{ host_ip: "0.0.0.0", published: "8107" }], environment: {} } } })).toMatch(
+      /no survey service/,
+    );
   });
 
   // Audit pack-argus-sightline-3f2bb062a7: a port with no fixed host port (`ports: ["8107"]`) is published on an
@@ -65,12 +80,40 @@ describe("make up's survey guard (scripts/survey-guard.mjs)", () => {
     expect(openSteps({ services: { survey: { network_mode: "host", environment: { SURVEY_ALLOW_PROCESS: "0" } } } })).toBeNull();
   });
 
+  // Audit pack-argus-sightline-56f90d7282: survey can share another service's or container's network namespace.
+  it("refuses survey sharing a published service or another container's network", async () => {
+    const { openSteps } = await guard();
+    const shared = {
+      services: {
+        survey: { network_mode: "service:proxy", environment: {} },
+        proxy: { ports: [{ host_ip: "0.0.0.0", published: "8107" }], environment: {} },
+      },
+    };
+    expect(openSteps(shared)).toMatch(/via proxy[\s\S]*no authentication/);
+    expect(
+      openSteps({
+        services: {
+          survey: { network_mode: "service:proxy", environment: {} },
+          proxy: { ports: [{ host_ip: "127.0.0.1", published: "8107" }], environment: {} },
+        },
+      }),
+    ).toBeNull();
+    expect(openSteps({ services: { survey: { network_mode: "container:abc", environment: {} } } })).toMatch(
+      /container:abc[\s\S]*no authentication/,
+    );
+  });
+
   it("runs before both make targets that start the stack", () => {
     const make = read("Makefile");
     expect(make).toMatch(/^SURVEY_GUARD = config --format json \| .*node scripts\/survey-guard\.mjs$/m);
+    // Audit pack-argus-sightline-e647db26a7: without pipefail a failed `compose config` still ran the guard.
+    expect(make).toMatch(/^SHELL := \/bin\/bash$/m);
+    expect(make).toMatch(/^\.SHELLFLAGS := -o pipefail -c$/m);
     for (const target of ["up", "up-published"]) {
       const body = new RegExp(`^${target}:.*\\n((?:\\t.*\\n)+)`, "m").exec(make)?.[1] ?? "";
-      expect(body, target).toMatch(/^\t\S.*\$\(SURVEY_GUARD\)\n\t.* up -d/);
+      // Audit pack-argus-sightline-d805bd36ca: `\S` accepted make's ignore-errors `-` prefix.
+      expect(body, target).toMatch(/^\t(?!-).+\$\(SURVEY_GUARD\)\n\t.* up -d/);
+      expect(body, target).not.toMatch(/^\t-/m);
     }
   });
 });

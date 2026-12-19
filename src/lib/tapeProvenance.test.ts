@@ -46,11 +46,11 @@ function dataInPaths(value: unknown): string[] {
 }
 
 /**
- * A file extension: a dot, then a letter and up to seven more letters or digits (`.laz`, `.png`, `.mbtiles`). A token
+ * A file extension: a dot, then a letter and any number of letters or digits (`.laz`, `.png`, `.geopackage`). A token
  * ending in one names a file, wherever it sits. Any extension counts, not a list of known ones, so a format nobody
  * thought of still fails closed; `0.5` doesn't count, as its "extension" starts with a digit.
  */
-const FILE_EXT = /\.[a-z][a-z0-9]{0,7}$/i;
+const FILE_EXT = /\.[a-z][a-z0-9]*$/i;
 
 /** PDAL stage names (`readers.las`): file-like, but they name a stage, not a file. */
 const PDAL_STAGE = /^(?:readers|writers|filters)\.\w+$/;
@@ -60,6 +60,9 @@ const GDAL_STREAM = /^\/vsi(?:stdout|stdin)\/$|^\/vsimem\/[^/]/;
 
 /** PROJ grids a command may name bare (`+grids=…`): PROJ finds them in its own data directory, not the working one. */
 const PROJ_GRIDS = ["us_noaa_g2018u0.tif"];
+
+/** Density units in the sidecar (`pts/m²`): a slash, but not a path. */
+const UNIT = /^pts\/m[²2]$/;
 
 /** The words of every string in `value`, split where a command line or a `--flag=value` would split them. */
 function tokens(value: unknown): string[] {
@@ -81,16 +84,36 @@ function strayPaths(value: unknown, job: string): string[] {
     if (t.split("/").includes("..")) return true;
     if (t.startsWith("/data/in/")) return !isPublic(t.slice("/data/in/".length));
     if (t.startsWith("/")) return !(t === "/" || t === `/data/jobs/${job}` || t.startsWith(`/data/jobs/${job}/`) || t.startsWith("/tmp/argus-survey-") || GDAL_STREAM.test(t));
-    if (t.includes("/")) return t.startsWith("./") || FILE_EXT.test(t);
+    if (t.includes("/") && !t.startsWith("/")) {
+      if (UNIT.test(t)) return false;
+      // A relative path: `./…`, a glob, an extension, or a segment of two or more characters (`in/client`). A one-letter
+      // math fragment such as `R/` from `R/(R+h)` is not a path.
+      if (t.startsWith("./") || t.startsWith("../") || t.includes("*") || FILE_EXT.test(t)) return true;
+      return t.split("/").some((s) => s.length >= 2);
+    }
     return inCommands.has(t) && FILE_EXT.test(t) && !PDAL_STAGE.test(t) && !PROJ_GRIDS.includes(t);
   });
 }
 
+const FILE_KEY = /^(inputs?|files?|path|polygon|boundary|design|check|points)$/i;
+
+/** Values under an inputs/file-style key, however deep: a request names its files there, extension or not. */
+function namedRequestFiles(value: unknown, key = ""): string[] {
+  if (typeof value === "string") return FILE_KEY.test(key) ? [value] : [];
+  if (Array.isArray(value)) return value.flatMap((v) => namedRequestFiles(v, key));
+  if (value && typeof value === "object") return Object.entries(value).flatMap(([k, v]) => namedRequestFiles(v, k));
+  return [];
+}
+
 /** The file references in a step's request (input names, or `/data/in/` paths) that aren't allowlisted. */
 function strayRequestFiles(body: unknown): string[] {
-  return tokens(body).filter(
+  const named = namedRequestFiles(body).filter(
+    (t) => !isPublic(t.startsWith("/data/in/") ? t.slice("/data/in/".length) : t),
+  );
+  const fromTokens = tokens(body).filter(
     (t) => (t.includes("/") || FILE_EXT.test(t)) && !isPublic(t.startsWith("/data/in/") ? t.slice("/data/in/".length) : t),
   );
+  return [...new Set([...named, ...fromTokens])];
 }
 
 /** Every string in `value`, however deep. */
@@ -162,6 +185,8 @@ describe("the provenance checks themselves", () => {
       "client/a.laz",
       "/data/in/client/b.laz",
     ]);
+    // Audit pack-argus-sightline-37b3f1bd90: a bare name with no extension under `inputs` passed.
+    expect(strayRequestFiles({ inputs: ["client_site"] })).toEqual(["client_site"]);
   });
 
   it("fail a sidecar path outside the job, temp and public input locations, or relative to an unseen directory", () => {
@@ -173,6 +198,8 @@ describe("the provenance checks themselves", () => {
     expect(strayPaths(ok, "j")).toEqual([]);
     const bad = ["cd /data && pdal translate in/client/a.laz /data/jobs/j/out.laz", "pdal translate ./in/client/a.laz /data/jobs/j/o.laz", "x data/in/c/d.tif", "cd /data/in/client", "y /home/me/site.laz", "z /data/jobs/other/a.tif"];
     expect(strayPaths({ commands: bad }, "j")).toEqual(["/data", "in/client/a.laz", "./in/client/a.laz", "data/in/c/d.tif", "/data/in/client", "/home/me/site.laz", "/data/jobs/other/a.tif"]);
+    // Audit pack-argus-sightline-caece90155: a relative directory or glob with no extension passed.
+    expect(strayPaths({ commands: ["cd in/client", "x in/client/", "y in/client/*"] }, "j")).toEqual(["in/client", "in/client/", "in/client/*"]);
   });
 
   // Audit pack-argus-sightline-d4b8ba6dfe: a bare file name in a command line resolves against a working directory
@@ -190,6 +217,8 @@ describe("the provenance checks themselves", () => {
       "site.dwg",
       "survey.mbtiles",
     ]);
+    // Audit pack-argus-sightline-06cedbaf29: an extension longer than 8 characters was not a file.
+    expect(strayRequestFiles({ file: "acme.geopackage" })).toEqual(["acme.geopackage"]);
     expect(strayPaths({ commands: ["x client_site.png 0.5 /data/jobs/j/a.tif", "y in/acme.gpx"] }, "j")).toEqual(["client_site.png", "in/acme.gpx"]);
   });
 

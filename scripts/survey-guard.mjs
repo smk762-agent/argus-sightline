@@ -14,17 +14,31 @@ const LOOPBACK = /^(127(\.\d{1,3}){3}|::1|\[::1\]|localhost)$/;
  * Why the resolved compose config `config` lets the network run steps, or null when it doesn't: the survey service
  * publishes a port beyond loopback (an empty host_ip is every interface) or shares the host's network while it runs
  * steps. A port with no `published` value (`ports: ["8107"]`) is still published, on an ephemeral host port.
+ * A missing `survey` service fails closed: the check would otherwise pass a renamed or mistyped service.
+ * `network_mode: service:<name>` joins that service's published ports; `container:` cannot be resolved here, so it
+ * is treated as open, like host networking.
  * @param {{services?: Record<string, {network_mode?: string, ports?: {host_ip?: string, published?: string, target?: number}[], environment?: Record<string, string | null>}>}} config
  * @returns {string | null}
  */
 export function openSteps(config) {
   const survey = config.services?.survey;
-  if (!survey) return null;
+  if (!survey) return "the compose config has no survey service, so this guard cannot tell whether steps are exposed";
   if (String(survey.environment?.SURVEY_ALLOW_PROCESS ?? "1") === "0") return null;
-  const open = (survey.ports ?? []).filter((p) => !LOOPBACK.test(p.host_ip ?? ""));
-  const where = open.map((p) => `${p.host_ip || "0.0.0.0"}:${p.published || "an ephemeral port"}`);
+  const portsOf = (svc) => (svc.ports ?? []).filter((p) => !LOOPBACK.test(p.host_ip ?? ""));
+  const label = (p) => `${p.host_ip || "0.0.0.0"}:${p.published || "an ephemeral port"}`;
+  const open = portsOf(survey);
+  const where = open.map(label);
+  const mode = String(survey.network_mode ?? "");
   // Host networking ignores `ports`: the API listens on the host's own interfaces.
-  if (survey.network_mode === "host") where.push("the host's network (network_mode: host)");
+  if (mode === "host") where.push("the host's network (network_mode: host)");
+  // Sharing another container's namespace: compose ignores survey's own ports; the other side's published ports count.
+  if (mode.startsWith("container:")) where.push(`another container's network (${mode})`);
+  if (mode.startsWith("service:")) {
+    const otherName = mode.slice("service:".length);
+    const other = config.services?.[otherName];
+    if (!other) where.push(`network_mode: ${mode} (no such service)`);
+    else where.push(...portsOf(other).map((p) => `${label(p)} via ${otherName}`));
+  }
   if (!where.length) return null;
   return (
     `survey would publish ${where.join(", ")} with SURVEY_ALLOW_PROCESS=1, and its API has no authentication, so anyone who can ` +
@@ -35,7 +49,15 @@ export function openSteps(config) {
 
 // Run only when node was asked to run this file (real paths on both sides, as scripts/csp.mjs explains).
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
-  const problem = openSteps(JSON.parse(readFileSync(0, "utf8")));
+  const raw = readFileSync(0, "utf8");
+  let config;
+  try {
+    config = JSON.parse(raw);
+  } catch {
+    console.error("survey-guard: stdin is not the JSON from `docker compose config --format json`");
+    process.exit(1);
+  }
+  const problem = openSteps(config);
   if (problem) {
     console.error(`survey-guard: ${problem}`);
     process.exit(1);

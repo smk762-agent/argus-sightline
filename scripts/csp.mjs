@@ -58,7 +58,8 @@ export function sameOriginTape(url) {
   }
   if (path === null || /\\/.test(url)) throw new Error(`csp: NEXT_PUBLIC_SIGHTLINE_TAPE_URL must be a path on this site, not ${url}`);
   if (path.replace(/\/+$/, "") === "") throw new Error(`csp: NEXT_PUBLIC_SIGHTLINE_TAPE_URL must be below the site root, not ${url}`);
-  return url;
+  // The resolved pathname, not the raw input: `_headers` and the tape-directory exclusion need a leading `/` and no query.
+  return path;
 }
 
 // Cloudflare Web Analytics is on for the zone: Cloudflare adds its beacon tag at the edge, and the

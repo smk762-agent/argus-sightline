@@ -210,6 +210,8 @@ describe(".github", () => {
   it("the dh-shared check runs the published checker, not the copy under review", () => {
     const job = (block(read(".github/workflows/ci.yml"), "dh-shared", 2) ?? []).join("\n");
     expect(job).toMatch(/curl -fsSL --proto '=https' https:\/\/dragonhound\.dev\/brand\/v1\/sync-shared\.mjs -o "\$RUNNER_TEMP\/sync-shared\.mjs"/);
+    expect(job).toMatch(/sha256sum -c -/);
+    expect(job).toMatch(/97332d1cc1936ddbeff665a2799a8aff29827c3ef49873cdd2203a72abe1a1c5/);
     expect(job).toMatch(/node "\$RUNNER_TEMP\/sync-shared\.mjs" --check \. --against https:\/\/dragonhound\.dev\/brand\/v1\/manifest\.json/);
     expect(job).not.toMatch(/node vendor\/dh\//);
   });
