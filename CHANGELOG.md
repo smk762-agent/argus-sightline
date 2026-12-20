@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `survey-drift.yml` grants `issues: write` to its job alone; every workflow's top-level token is read-only.
 
 ### Added
+- The hosted demo serves `robots.txt` and `sitemap.xml`; the sitemap lists each page's canonical link.
 - The hosted demo deploys itself: `.github/workflows/pages.yml` publishes every `dev` commit that passes CI and checks the live site serves that build.
 - `compose.yaml` labels the survey container for the suite directory (smk762/argus-cortex#212): `argus.peer: survey`, `argus.service: argus-survey`, `argus.health: /health` and `argus.port: "8107"`, with `ARGUS_PEER=survey` in its environment, as argus-survey's own compose file does. argus-iris's agents read the labels; nothing else does. The UI and the one-shot `kit` job carry none. A survey image built before argus-cortex 0.16's health contract is listed with its health marked off contract.
 - `docs/adr/`: architecture decision records in the suite's MADR format (argus-cortex ADR-0001), with an index and the template. Sixteen records backfilled from `CLAUDE.md` and merged PRs, each citing its sources, accepted in smk762/argus-sightline#69 (smk762/argus-sightline#67).
