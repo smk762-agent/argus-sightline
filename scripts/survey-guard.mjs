@@ -15,30 +15,46 @@ const LOOPBACK = /^(127(\.\d{1,3}){3}|::1|\[::1\]|localhost)$/;
  * publishes a port beyond loopback (an empty host_ip is every interface) or shares the host's network while it runs
  * steps. A port with no `published` value (`ports: ["8107"]`) is still published, on an ephemeral host port.
  * A missing `survey` service fails closed: the check would otherwise pass a renamed or mistyped service.
- * `network_mode: service:<name>` joins that service's published ports; `container:` cannot be resolved here, so it
- * is treated as open, like host networking.
+ * `network_mode: service:<name>` follows the target service recursively (with cycle detection) and checks its ports
+ * and `network_mode`; cycles and missing services fail closed. `container:` cannot be resolved here, so it is treated
+ * as open, like host networking.
  * @param {{services?: Record<string, {network_mode?: string, ports?: {host_ip?: string, published?: string, target?: number}[], environment?: Record<string, string | null>}>}} config
  * @returns {string | null}
  */
 export function openSteps(config) {
-  const survey = config.services?.survey;
+  const services = config.services ?? {};
+  const survey = Object.hasOwn(services, "survey") ? services.survey : undefined;
   if (!survey) return "the compose config has no survey service, so this guard cannot tell whether steps are exposed";
   if (String(survey.environment?.SURVEY_ALLOW_PROCESS ?? "1") === "0") return null;
   const portsOf = (svc) => (svc.ports ?? []).filter((p) => !LOOPBACK.test(p.host_ip ?? ""));
   const label = (p) => `${p.host_ip || "0.0.0.0"}:${p.published || "an ephemeral port"}`;
-  const open = portsOf(survey);
-  const where = open.map(label);
-  const mode = String(survey.network_mode ?? "");
-  // Host networking ignores `ports`: the API listens on the host's own interfaces.
-  if (mode === "host") where.push("the host's network (network_mode: host)");
-  // Sharing another container's namespace: compose ignores survey's own ports; the other side's published ports count.
-  if (mode.startsWith("container:")) where.push(`another container's network (${mode})`);
-  if (mode.startsWith("service:")) {
-    const otherName = mode.slice("service:".length);
-    const other = config.services?.[otherName];
-    if (!other) where.push(`network_mode: ${mode} (no such service)`);
-    else where.push(...portsOf(other).map((p) => `${label(p)} via ${otherName}`));
-  }
+  const where = [];
+  const visited = new Set(["survey"]);
+  /** @param {typeof survey} svc @param {string[]} chain */
+  const inspect = (svc, chain) => {
+    const via = chain.length ? ` via ${chain.join(" -> ")}` : "";
+    where.push(...portsOf(svc).map((p) => `${label(p)}${via}`));
+    const mode = String(svc.network_mode ?? "");
+    // Host networking ignores `ports`: the API listens on the host's own interfaces.
+    if (mode === "host") where.push(`the host's network (network_mode: host)${via}`);
+    // Sharing another container's namespace: compose ignores own ports; external containers cannot be resolved here.
+    else if (mode.startsWith("container:")) where.push(`another container's network (${mode})${via}`);
+    else if (mode.startsWith("service:")) {
+      const otherName = mode.slice("service:".length);
+      if (visited.has(otherName)) {
+        where.push(`network_mode: ${mode} (cycle)${via}`);
+        return;
+      }
+      const other = Object.hasOwn(services, otherName) ? services[otherName] : undefined;
+      if (!other) {
+        where.push(`network_mode: ${mode} (no such service)${via}`);
+        return;
+      }
+      visited.add(otherName);
+      inspect(other, [...chain, otherName]);
+    }
+  };
+  inspect(survey, []);
   if (!where.length) return null;
   return (
     `survey would publish ${where.join(", ")} with SURVEY_ALLOW_PROCESS=1, and its API has no authentication, so anyone who can ` +
