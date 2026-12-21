@@ -49,4 +49,28 @@ describe("crawl-files", () => {
       run({ "index.html": canonical("https://demo.example/"), "a/index.html": canonical("https://other.example/a/") }),
     ).toThrow();
   });
+
+  // Audit pack-argus-sightline-61e2880d58: robots.txt used origin and dropped the site's base path.
+  it("keeps the site's base path in the robots.txt Sitemap directive", () => {
+    run({
+      "index.html": canonical("https://host.example/argus-sightline/"),
+      "docs/index.html": canonical("https://host.example/argus-sightline/docs/"),
+    });
+    const locs = [...readFileSync(join(out, "sitemap.xml"), "utf8").matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+    expect(locs).toEqual(["https://host.example/argus-sightline/", "https://host.example/argus-sightline/docs/"]);
+    expect(readFileSync(join(out, "robots.txt"), "utf8")).toBe(
+      "User-agent: *\nAllow: /\n\nSitemap: https://host.example/argus-sightline/sitemap.xml\n",
+    );
+  });
+
+  it("derives the base path even when the root page is noindex", () => {
+    run({
+      "index.html": `<meta name="robots" content="noindex"/>${canonical("https://host.example/argus-sightline/")}`,
+      "docs/index.html": canonical("https://host.example/argus-sightline/docs/"),
+      "jobs/kit/index.html": canonical("https://host.example/argus-sightline/jobs/kit/"),
+    });
+    expect(readFileSync(join(out, "robots.txt"), "utf8")).toBe(
+      "User-agent: *\nAllow: /\n\nSitemap: https://host.example/argus-sightline/sitemap.xml\n",
+    );
+  });
 });

@@ -10,19 +10,60 @@
 // Like writeFile, a target that is a symlink keeps being one: the file it points to gets the new content. A target
 // that exists keeps its mode bits. (Its owner and inode change, as with any rename.) Used by scripts/demo-record.mjs.
 import { randomBytes } from "node:crypto";
-import { chmod, link, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 
 /** @param {unknown} e */
 const missing = (e) => /** @type {NodeJS.ErrnoException} */ (e).code === "ENOENT";
 
-/** `path` with any symlinks resolved, or `path` itself when there is nothing there yet. @param {string} path */
-async function target(path) {
-  try {
-    return await realpath(path);
-  } catch (e) {
-    if (missing(e)) return path;
-    throw e;
+const MAX_SYMLINKS = 40;
+
+/** Canonical path of `dir`, resolving its deepest existing ancestor when `dir` does not exist yet. @param {string} dir */
+async function canonicalParent(dir) {
+  /** @type {string[]} */
+  const tail = [];
+  let cur = resolve(dir);
+  for (;;) {
+    try {
+      return join(await realpath(cur), ...tail);
+    } catch (e) {
+      if (!missing(e)) throw e;
+      const parent = dirname(cur);
+      if (parent === cur) return join(cur, ...tail);
+      tail.unshift(basename(cur));
+      cur = parent;
+    }
   }
+}
+
+/**
+ * Resolve `path` through any symlinks, including dangling symlinks (so writing through one creates its destination and
+ * a rollback removes that destination without losing the symlink). For non-existent targets, normalize the path and
+ * canonicalize its parent so distinct spellings collapse before duplicate detection.
+ * @param {string} path
+ */
+async function target(path) {
+  let cur = resolve(path);
+  for (let hops = 0; hops < MAX_SYMLINKS; hops++) {
+    try {
+      return await realpath(cur);
+    } catch (e) {
+      if (!missing(e)) throw e;
+    }
+    const parent = await canonicalParent(dirname(cur));
+    cur = join(parent, basename(cur));
+    let st;
+    try {
+      st = await lstat(cur);
+    } catch (e) {
+      if (missing(e)) return cur;
+      throw e;
+    }
+    if (!st.isSymbolicLink()) continue;
+    const dest = await readlink(cur);
+    cur = resolve(dirname(cur), dest);
+  }
+  throw Object.assign(new Error(`ELOOP: too many symbolic links encountered, target '${path}'`), { code: "ELOOP" });
 }
 
 /** @param {[path: string, text: string][]} files */

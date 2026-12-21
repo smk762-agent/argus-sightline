@@ -1,6 +1,21 @@
 // scripts/write-together.mjs on the paths the plain-filesystem tests in demoRecord.test.ts can't reach: a rollback
 // whose own rename fails, and targets that are symlinks or carry mode bits.
-import { chmodSync, linkSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -111,5 +126,58 @@ describe("writeTogether", () => {
     await expect(writeTogether([[a, "1"], [b, "2"]])).rejects.toThrow(/more than once/);
     expect(readFileSync(a, "utf8")).toBe("old");
     expect(readFileSync(b, "utf8")).toBe("old");
+  });
+
+  // Audit pack-argus-sightline-bae0c09bd1: non-existent targets named via different spellings bypassed duplicate detection.
+  it("refuses non-existent targets named via different spellings or a symlinked parent", async () => {
+    dir = mkdtempSync(join(tmpdir(), "write-together-"));
+    const sub = join(dir, "sub");
+    const linkSub = join(dir, "link-sub");
+    mkdirSync(sub);
+    symlinkSync(sub, linkSub);
+    const plain = join(dir, "a.json");
+    await expect(writeTogether([[plain, "1"], [join(dir, ".", "a.json"), "2"]])).rejects.toThrow(/more than once/);
+    await expect(writeTogether([[plain, "1"], [join(dir, "sub", "..", "a.json"), "2"]])).rejects.toThrow(/more than once/);
+    await expect(writeTogether([[join(sub, "b.json"), "1"], [join(linkSub, "b.json"), "2"]])).rejects.toThrow(/more than once/);
+    expect(existsSync(plain)).toBe(false);
+    expect(existsSync(join(sub, "b.json"))).toBe(false);
+  });
+
+  // Audit pack-argus-sightline-95c343e652: dangling symlink targets were replaced with regular files and lost on rollback.
+  it("writes through a dangling symlink chain and keeps the symlinks intact", async () => {
+    dir = mkdtempSync(join(tmpdir(), "write-together-"));
+    const [dest, link1, link2] = [join(dir, "dest"), join(dir, "link1"), join(dir, "link2")];
+    symlinkSync("dest", link1);
+    symlinkSync("link1", link2);
+    await writeTogether([[link2, "new"]]);
+    expect(lstatSync(link1).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(link1)).toBe("dest");
+    expect(lstatSync(link2).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(link2)).toBe("link1");
+    expect(readFileSync(dest, "utf8")).toBe("new");
+    expect(readdirSync(dir).sort()).toEqual(["dest", "link1", "link2"]);
+  });
+
+  it("keeps a dangling symlink intact and removes its created destination on rollback", async () => {
+    dir = mkdtempSync(join(tmpdir(), "write-together-"));
+    const [dest, link, b] = [join(dir, "dest"), join(dir, "link"), join(dir, "b")];
+    symlinkSync("dest", link);
+    writeFileSync(b, "old b");
+    fail.rename = (from, to) => from.endsWith(".tmp") && to === realpathSync(b);
+    await expect(writeTogether([[link, "new"], [b, "B"]])).rejects.toThrow(/^EIO: rename /);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(link)).toBe("dest");
+    expect(existsSync(dest)).toBe(false);
+    expect(readFileSync(b, "utf8")).toBe("old b");
+    expect(readdirSync(dir).sort()).toEqual(["b", "link"]);
+  });
+
+  it("refuses a dangling symlink and its non-existent destination named together", async () => {
+    dir = mkdtempSync(join(tmpdir(), "write-together-"));
+    const [dest, link] = [join(dir, "dest"), join(dir, "link")];
+    symlinkSync("dest", link);
+    await expect(writeTogether([[link, "1"], [dest, "2"]])).rejects.toThrow(/more than once/);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(existsSync(dest)).toBe(false);
   });
 });

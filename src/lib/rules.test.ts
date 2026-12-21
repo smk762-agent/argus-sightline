@@ -262,30 +262,87 @@ describe("the demo/live choice (#38) is staticDemo(), a build-time constant, nev
     ]);
   });
 
-  it("hands a call to the tape only under staticDemo() in surveyApi.ts", () => {
-    const src = code("src/lib/surveyApi.ts");
+  const tapeCalls = (src: string): { line: number; guarded: boolean }[] => {
     const sf = ts.createSourceFile("surveyApi.ts", src, ts.ScriptTarget.Latest, true);
+    const unwrap = (expr: ts.Expression): ts.Expression => {
+      let cur = expr;
+      while (ts.isParenthesizedExpression(cur)) cur = cur.expression;
+      return cur;
+    };
+    const isStaticDemo = (expr: ts.Expression): boolean => {
+      const e = unwrap(expr);
+      return ts.isCallExpression(e) && e.expression.getText(sf) === "staticDemo" && e.arguments.length === 0;
+    };
+    const isNotStaticDemo = (expr: ts.Expression): boolean => {
+      const e = unwrap(expr);
+      return ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken && isStaticDemo(e.operand);
+    };
     const underStaticDemo = (node: ts.Node): boolean => {
-      for (let n: ts.Node | undefined = node; n; n = n.parent) {
-        if (ts.isIfStatement(n) && n.expression.getText(sf).includes("staticDemo()")) return true;
-        if (ts.isConditionalExpression(n) && n.condition.getText(sf).includes("staticDemo()")) return true;
-        if (ts.isBinaryExpression(n) && n.left.getText(sf).includes("staticDemo()")) {
-          const op = n.operatorToken.kind;
-          if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) return true;
+      for (let child: ts.Node = node, n: ts.Node | undefined = node.parent; n; child = n, n = n.parent) {
+        if (ts.isIfStatement(n) && child === n.thenStatement && isStaticDemo(n.expression)) return true;
+        if (ts.isConditionalExpression(n) && child === n.whenTrue && isStaticDemo(n.condition)) return true;
+        if (
+          ts.isBinaryExpression(n) &&
+          child === n.right &&
+          ((n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && isStaticDemo(n.left)) ||
+            (n.operatorToken.kind === ts.SyntaxKind.BarBarToken && isNotStaticDemo(n.left)))
+        ) {
+          return true;
         }
       }
       return false;
     };
-    const replays: ts.Node[] = [];
+    const replays: { line: number; guarded: boolean }[] = [];
     const visit = (node: ts.Node) => {
-      if (ts.isCallExpression(node) && /^tape\.\w+$/.test(node.expression.getText(sf))) replays.push(node);
+      if (ts.isCallExpression(node) && /^tape\.\w+$/.test(node.expression.getText(sf))) {
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+        replays.push({ line: line + 1, guarded: underStaticDemo(node) });
+      }
       ts.forEachChild(node, visit);
     };
     visit(sf);
+    return replays;
+  };
+
+  it("hands a call to the tape only under staticDemo() in surveyApi.ts", () => {
+    const replays = tapeCalls(code("src/lib/surveyApi.ts"));
     expect(replays.length).toBeGreaterThan(5);
-    for (const node of replays) {
-      const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-      expect(underStaticDemo(node), `surveyApi.ts:${line + 1}`).toBe(true);
+    for (const call of replays) {
+      expect(call.guarded, `surveyApi.ts:${call.line}`).toBe(true);
+    }
+  });
+
+  // Audit pack-argus-sightline-b85f694286: underStaticDemo checked substring presence without branch/negation awareness.
+  it("rejects tape calls that can run in live mode", () => {
+    const rejected = [
+      "if (staticDemo()) { live(); } else { tape.x(); }",
+      "staticDemo() ? live() : tape.x();",
+      "if (!staticDemo()) tape.x();",
+      "!staticDemo() ? tape.x() : live();",
+      "staticDemo() || tape.x();",
+      "!staticDemo() && tape.x();",
+      "tape.x() && staticDemo();",
+      "tape.x() || !staticDemo();",
+      "if (staticDemo() || other) tape.x();",
+      "if (tape.x() || staticDemo()) {}",
+      "const f = () => tape.x();",
+    ];
+    for (const sample of rejected) {
+      const calls = tapeCalls(sample);
+      expect(calls, sample).toHaveLength(1);
+      expect(calls[0].guarded, sample).toBe(false);
+    }
+
+    const accepted = [
+      "if (staticDemo()) tape.x();",
+      "staticDemo() ? tape.x() : live();",
+      "staticDemo() && tape.x();",
+      "!staticDemo() || tape.x();",
+    ];
+    for (const sample of accepted) {
+      const calls = tapeCalls(sample);
+      expect(calls, sample).toHaveLength(1);
+      expect(calls[0].guarded, sample).toBe(true);
     }
   });
 });

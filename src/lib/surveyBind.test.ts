@@ -103,6 +103,76 @@ describe("make up's survey guard (scripts/survey-guard.mjs)", () => {
     );
   });
 
+  // Audit pack-argus-sightline-8afe8016bc: shared-network service can use host/container networking, chain, or cycle.
+  it("follows service: network_mode recursively and fails closed on host, container, cycles, and missing targets", async () => {
+    const { openSteps } = await guard();
+    expect(
+      openSteps({
+        services: {
+          survey: { network_mode: "service:proxy", environment: {} },
+          proxy: { network_mode: "host", environment: {} },
+        },
+      }),
+    ).toMatch(/network_mode: host.*via proxy[\s\S]*no authentication/);
+    expect(
+      openSteps({
+        services: {
+          survey: { network_mode: "service:proxy", environment: {} },
+          proxy: { network_mode: "container:ext", environment: {} },
+        },
+      }),
+    ).toMatch(/container:ext.*via proxy[\s\S]*no authentication/);
+    expect(
+      openSteps({
+        services: {
+          survey: { network_mode: "service:a", environment: {} },
+          a: { network_mode: "service:b", environment: {} },
+          b: { ports: [{ host_ip: "0.0.0.0", published: "8107" }], environment: {} },
+        },
+      }),
+    ).toMatch(/via a -> b[\s\S]*no authentication/);
+    expect(
+      openSteps({
+        services: {
+          survey: { network_mode: "service:a", environment: {} },
+          a: { network_mode: "service:b", environment: {} },
+          b: { ports: [{ host_ip: "127.0.0.1", published: "8107" }], environment: {} },
+        },
+      }),
+    ).toBeNull();
+    expect(
+      openSteps({
+        services: {
+          survey: { network_mode: "service:a", environment: {} },
+          a: { network_mode: "service:b", environment: {} },
+          b: { network_mode: "service:a", environment: {} },
+        },
+      }),
+    ).toMatch(/cycle[\s\S]*no authentication/);
+    expect(
+      openSteps({
+        services: {
+          survey: { network_mode: "service:survey", environment: {} },
+        },
+      }),
+    ).toMatch(/cycle[\s\S]*no authentication/);
+    expect(
+      openSteps({
+        services: {
+          survey: { network_mode: "service:a", environment: {} },
+          a: { network_mode: "service:missing", environment: {} },
+        },
+      }),
+    ).toMatch(/no such service[\s\S]*no authentication/);
+    expect(
+      openSteps({
+        services: {
+          survey: { network_mode: "service:toString", environment: {} },
+        },
+      }),
+    ).toMatch(/no such service[\s\S]*no authentication/);
+  });
+
   it("runs before both make targets that start the stack", () => {
     const make = read("Makefile");
     expect(make).toMatch(/^SURVEY_GUARD = config --format json \| .*node scripts\/survey-guard\.mjs$/m);
