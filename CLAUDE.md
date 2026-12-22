@@ -61,6 +61,10 @@ static export that replays the recorded tape in `public/data-tape/` and calls no
 `vendor/dh/` is dh-shared, vendored unchanged; the demo uses its family strip and `dh-theme.js`, but the UI keeps its
 own palette.
 
+## Setup
+
+`make install` runs `npm ci` in the pinned Node image. With Node on the host: `npm ci`.
+
 ## Checking a change
 
 `make check` and `make build`, then drive it in headless Chrome. The browser setup, recording the tape and the hosted demo's browser check are in [docs/runbook.md](docs/runbook.md).

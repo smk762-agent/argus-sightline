@@ -7,7 +7,7 @@ CLAUDE.md's "Must never happen (gaps)" until one does. Tests are vitest files in
 | Never | Enforced by |
 |---|---|
 | The demo tape (`public/data-tape/`) holds anything but public data (USGS 3DEP), such as a client's survey | `src/lib/tapeProvenance.test.ts:52-111`: every input in `inputs.json`, each step's request and `job.json` is a file of an allowlisted public dataset; the Makefile's source and tile match |
-| `runStep` POSTs to a read-only server (`/health.read_only`) | live: `src/lib/surveyApi.test.ts:72-106`; hosted demo: `src/lib/static.test.ts:102` |
+| `runStep` POSTs to a read-only server (`/health.read_only`) | live: `src/lib/surveyApi.test.ts:90-148`; hosted demo: `src/lib/static.test.ts:102` |
 | `src/lib/generated/survey.ts` is hand-edited | CI `npm run wire:check` (`.github/workflows/ci.yml:30-31`; `make check`) |
 | `docs/survey/` is hand-edited | `src/lib/sync.test.ts:63-77` (pinned hashes, no unpinned file) |
 | Imported docs carry a private IP, a home path or an email address | opsec gate in `scripts/docs-pull.mjs:43,79-84`, at import time only |
