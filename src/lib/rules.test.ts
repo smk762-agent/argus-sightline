@@ -238,7 +238,20 @@ describe("agent coding packs fetch the audit flow over HTTPS only", () => {
       expect(text, f).not.toMatch(/`curl -fsS "\$AI_AUDIT_PUBLIC_BASE_URL/);
     }
   });
+
+  // Audit pack-argus-sightline-8f58d46c92: agents were told to fetch and follow a remote workflow.
+  it("keeps the pack procedure in-repo, treats a fetched flow as advisory, and allowlists the audit host", () => {
+    for (const f of ["AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"]) {
+      const text = read(f);
+      expect(text, f).toMatch(/advisory/);
+      expect(text, f).toMatch(/https:\/\/audit\.smk\.dog/);
+      expect(text, f).toMatch(/open a PR into `dev`/);
+      expect(text, f).not.toMatch(/fetch the current flow/);
+      expect(text, f).not.toMatch(/taken to a result by the house rules/);
+    }
+  });
 });
+
 
 describe("the demo/live choice (#38) is staticDemo(), a build-time constant, never runtime state", () => {
   it("never branches on the host the page is served from", () => {

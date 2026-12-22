@@ -45,9 +45,16 @@ describe("crawl-files", () => {
   });
 
   it("refuses canonical links on two sites", () => {
-    expect(() =>
-      run({ "index.html": canonical("https://demo.example/"), "a/index.html": canonical("https://other.example/a/") }),
-    ).toThrow();
+    // Audit pack-argus-sightline-026a05bca0: a bare toThrow() also passed on a missing script or a bad fixture.
+    let thrown: unknown;
+    try {
+      run({ "index.html": canonical("https://demo.example/"), "a/index.html": canonical("https://other.example/a/") });
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    const e = thrown as Error & { stderr?: Buffer | string };
+    expect(`${e.message}\n${e.stderr ?? ""}`).toMatch(/canonical links on more than one site:.*other\.example/);
   });
 
   // Audit pack-argus-sightline-61e2880d58: robots.txt used origin and dropped the site's base path.

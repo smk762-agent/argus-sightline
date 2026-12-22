@@ -23,6 +23,41 @@ const settings = (yaml: string): string =>
     .join("\n");
 const indent = (line: string): number => line.length - line.trimStart().length;
 
+/** Split a YAML flow list `[a, b]` on top-level commas; a value that is not a list stays one item. */
+function flowItems(text: string): string[] {
+  const t = text.trim();
+  if (!(t.startsWith("[") && t.endsWith("]"))) return [t];
+  const inner = t.slice(1, -1).trim();
+  if (!inner) return [];
+  const items: string[] = [];
+  let cur = "";
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (quote) {
+      cur += c;
+      if (c === quote && inner[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      cur += c;
+      continue;
+    }
+    if (c === "{" || c === "[") depth++;
+    else if (c === "}" || c === "]") depth--;
+    if (c === "," && depth === 0) {
+      items.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) items.push(cur.trim());
+  return items;
+}
+
 /** Each `volumes:` or `env_file:` item in `yaml` (comments dropped) as its text, deeper lines joined on. */
 function mountItems(yaml: string): { key: string; text: string }[] {
   const lines = settings(yaml).split("\n");
@@ -32,7 +67,9 @@ function mountItems(yaml: string): { key: string; text: string }[] {
     if (!m || m[1].length === 0) return; // the top-level `volumes:` declares named volumes, not mounts
     const at = m[1].length;
     if (m[3].trim()) {
-      items.push({ key: m[2], text: m[3].trim() }); // `env_file: x` or `volumes: [a:b]`
+      // Audit pack-argus-sightline-75ad607c99: `volumes: [./data/in:/data/in]` kept the brackets, so the host
+      // side was `[./data/in` and a legitimate mount looked outside the checkout.
+      for (const item of flowItems(m[3])) items.push({ key: m[2], text: item });
       return;
     }
     for (const l of lines.slice(i + 1)) {
@@ -173,10 +210,14 @@ describe("compose files", () => {
       svc("    extends: {file: ../x.yaml, service: base}\n"),
       svc("    volumes_from: [other]\n"),
       svc("    volumes_from:\n      - other\n"),
+      // Audit pack-argus-sightline-75ad607c99: the same flow list form can still name a path outside the checkout.
+      svc("    volumes: [../suite:/suite:ro]\n"),
     ];
     for (const yaml of bad) expect(grants(yaml), yaml).not.toEqual([]);
     const ok = [
       svc("    volumes:\n      - ./data/in:/data/in:ro\n      - jobs:/data/jobs\n      - /tmp/cache\n"),
+      // Audit pack-argus-sightline-75ad607c99: a flow-style list of short-form mounts inside the checkout.
+      svc("    volumes: [./data/in:/data/in, ./data/jobs:/data/jobs]\n"),
       svc('    user: "${UID:-1000}:${GID:-1000}"\n    ports:\n      - 127.0.0.1:8120:8120\n'),
       svc("    volumes:\n      - jobs:/data/jobs\n    secrets: [token]\n") +
         "volumes:\n  jobs:\n  cache: {driver_opts: {type: none, o: bind, device: ./data/cache}}\n" +
